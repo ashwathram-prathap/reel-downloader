@@ -1,0 +1,3 @@
+#!/bin/sh
+# Download public Instagram Reels as checked MP4s: queue, slow pacing, stops if refused. No login.
+exec python3 "$(dirname "$0")/reels.py" "$@"

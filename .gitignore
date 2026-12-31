@@ -1,0 +1,8 @@
+__pycache__/
+.DS_Store
+venv/
+state.json
+incoming/
+used
+lock
+*.mp4
