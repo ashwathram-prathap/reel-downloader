@@ -1,8 +1,12 @@
 /-! Model of the pacing and queue in `State`, `wait_needed` and `run`, reels.py.
 Whole seconds, newest ask first. `recent ++ old` is every ask that ever happened; the code itself remembers only
-`recent.take 20`, and losing its record moves everything to `old`. Assumed, not proven: the clock never goes
-backwards, a lost record is noticed (`used` marker, tested), one run at a time holds the lock, and one ask is one
-Reel (yt-dlp makes several web requests for it). A run that dies while asking counts as refused when it asked. -/
+`recent.take 20`, and losing its record moves everything to `old`. Assumed, not proven: the clock counts real
+seconds (a computer clock set forwards can cut a limit short; set back, the tool only waits longer), a lost record
+is noticed (`used` marker, tested), one run at a time holds the lock, and one ask is one Reel (yt-dlp makes several
+web requests for it). A run that dies while asking counts as refused when it asked.
+A link refused 3 times is set aside: it leaves `queue` for `done`, which holds every link that is finished with, saved
+or not (`saved` also stands for an answer that left no usable file). `strikes` has a link once for each refusal the
+record remembers. Here a lost record keeps the queue; in the real tool the queue is in the lost file and goes with it. -/
 
 inductive Answer | saved | unanswered | refused (after : Nat) | died
 
@@ -18,8 +22,12 @@ structure S where
   refusals : List Nat      -- every real refusal, for the promise only
   queue : List Nat
   done : List Nat
+  strikes : List Nat
 
-def start (q : List Nat) : S := ⟨0, [], [], none, [], q, []⟩
+def start (q : List Nat) : S := ⟨0, [], [], none, [], q, [], []⟩
+
+/-- Refusals of one link before it is set aside: `STRIKES`. -/
+def maxStrikes : Nat := 3
 
 /-- `wait_needed` is zero. -/
 def mayAsk (now : Nat) (asked : List Nat) (refused : Option Nat) : Bool :=
@@ -31,7 +39,7 @@ def mayAsk (now : Nat) (asked : List Nat) (refused : Option Nat) : Bool :=
 def step (s : S) (e : Nat × Event) : S :=
   let now := s.clock + e.1
   match e.2, s.queue with
-  | .lost, _ => { s with clock := now, recent := [], old := s.recent ++ s.old, refused := some now }
+  | .lost, _ => { s with clock := now, recent := [], old := s.recent ++ s.old, refused := some now, strikes := [] }
   | .attempt _, [] => { s with clock := now }
   | .attempt a, c :: rest =>
     if mayAsk now (s.recent.take 20) s.refused then
@@ -39,7 +47,9 @@ def step (s : S) (e : Nat × Event) : S :=
       | .saved => { s with clock := now, recent := now :: s.recent, refused := none, queue := rest, done := c :: s.done }
       | .unanswered => { s with clock := now, recent := now :: s.recent, refused := none }
       | .refused d => { s with clock := now + d, recent := now :: s.recent, refused := some (now + d),
-                               refusals := (now + d) :: s.refusals, queue := rest ++ [c] }
+                               refusals := (now + d) :: s.refusals, strikes := c :: s.strikes,
+                               queue := if maxStrikes ≤ s.strikes.count c + 1 then rest else rest ++ [c],
+                               done := if maxStrikes ≤ s.strikes.count c + 1 then c :: s.done else s.done }
       | .died => { s with clock := now, recent := now :: s.recent, refused := some now, refusals := now :: s.refusals }
     else { s with clock := now }
 
@@ -220,15 +230,83 @@ theorem none_lost (es : List (Nat × Event)) : ∀ s : S,
         · cases a
           · exact List.perm_middle
           · simp
-          · simp only [List.append_assoc]; exact List.perm_middle
+          · simp only; split
+            · exact List.perm_middle
+            · simp only [List.append_assoc]; exact List.perm_middle
           · simp
         · simp
 
+/-- What keeps a dead link from being asked for again and again. -/
+structure Fair (s : S) : Prop where
+  nodup : s.queue.Nodup
+  waiting : ∀ c ∈ s.queue, s.strikes.count c < maxStrikes
+  ever : ∀ c, s.strikes.count c ≤ maxStrikes
+
+theorem fair_step (s : S) (e) (h : Fair s) : Fair (step s e) := by
+  obtain ⟨d, ev⟩ := e
+  cases ev with
+  | lost => exact ⟨h.nodup, by simp [step, maxStrikes], by simp [step]⟩
+  | attempt a =>
+    unfold step
+    cases hq : s.queue with
+    | nil => exact ⟨by simp, by simp, h.ever⟩
+    | cons c rest =>
+      have nd := h.nodup; rw [hq] at nd
+      have hc : c ∉ rest := (List.nodup_cons.1 nd).1
+      have hr : rest.Nodup := (List.nodup_cons.1 nd).2
+      have wc : s.strikes.count c < maxStrikes := h.waiting c (by simp [hq])
+      have wr : ∀ x ∈ rest, s.strikes.count x < maxStrikes := fun x hx => h.waiting x (by simp [hq, hx])
+      simp only
+      split
+      · cases a with
+        | saved => exact ⟨hr, wr, h.ever⟩
+        | unanswered => exact ⟨nd, fun x hx => h.waiting x (hq ▸ hx), h.ever⟩
+        | died => exact ⟨nd, fun x hx => h.waiting x (hq ▸ hx), h.ever⟩
+        | refused w =>
+          have other : ∀ x ∈ rest, (c :: s.strikes).count x = s.strikes.count x := by
+            intro x hx
+            have : c ≠ x := fun e => hc (e ▸ hx)
+            simp [this]
+          refine ⟨?_, ?_, ?_⟩
+          · simp only; split
+            · exact hr
+            · rw [List.nodup_append]
+              refine ⟨hr, by simp, ?_⟩
+              intro a ha b hb e
+              have : b = c := by simpa using hb
+              rw [this] at e; rw [e] at ha; exact hc ha
+          · simp only; intro x hx
+            split at hx
+            · rw [other x hx]; exact wr x hx
+            · rcases List.mem_append.1 hx with hx | hx
+              · rw [other x hx]; exact wr x hx
+              · have : x = c := by simpa using hx
+                subst this; simp only [List.count_cons_self]; omega
+          · intro x
+            by_cases e : c = x
+            · subst e; simp only [List.count_cons_self]; omega
+            · simp only [List.count_cons, beq_iff_eq, e, if_false]; exact h.ever x
+      · exact ⟨nd, fun x hx => h.waiting x (hq ▸ hx), h.ever⟩
+
+/-- One dead link cannot be asked for without end: between two losses of the record no link is refused more than
+3 times, and one that has been refused 3 times is no longer queued. (Links queued once each, as `add` keeps them.) -/
+theorem dead_link_set_aside (q : List Nat) (nd : q.Nodup) (es : List (Nat × Event)) :
+    (∀ c, (es.foldl step (start q)).strikes.count c ≤ 3) ∧
+    ∀ c ∈ (es.foldl step (start q)).queue, (es.foldl step (start q)).strikes.count c < 3 := by
+  have all : ∀ (es : List (Nat × Event)) s, Fair s → Fair (es.foldl step s) := by
+    intro es
+    induction es with
+    | nil => intro s h; exact h
+    | cons e t ih => intro s h; exact ih _ (fair_step s e h)
+  have f := all es (start q) ⟨nd, by simp [start, maxStrikes], by simp [start]⟩
+  exact ⟨f.ever, f.waiting⟩
+
 #print axioms no_way_around
 #print axioms none_lost
+#print axioms dead_link_set_aside
 
 def show' (s : S) : String :=
-  s!"= {(s.recent.take 20).reverse} {match s.refused with | none => "-" | some r => toString r} {s.queue}"
+  s!"= {(s.recent.take 20).reverse} {match s.refused with | none => "-" | some r => toString r} {s.queue} {s.queue.map s.strikes.count}"
 
 /-- First line: how many Reels are queued (0, 1, 2...). Then one event a line: seconds waited, then s, u, d, l or r SECONDS. -/
 def main : IO Unit := do

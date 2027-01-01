@@ -1,3 +1,5 @@
 #!/bin/sh
 # Download public Instagram Reels as checked MP4s: queue, slow pacing, stops if refused. No login.
-exec python3 "$(dirname "$0")/reels.py" "$@"
+f=$0      # follow symlinks, so a link to this file on your PATH still finds reels.py
+while [ -L "$f" ]; do l=$(readlink "$f"); case $l in /*) f=$l ;; *) f=$(dirname "$f")/$l ;; esac; done
+exec python3 "$(dirname "$f")/reels.py" "$@"
