@@ -1,8 +1,8 @@
 # reel-downloader
 
-Downloads public Instagram Reels as MP4 files, slowly, and checks that each file really plays to the end.
+Saves public Instagram Reels as MP4s, slowly on purpose, and checks that each file plays to the end.
 
-**This was built with AI.** A person set the goal and made the decisions. Claude wrote the code, tests, proofs and this page.
+I decided what it should do. Claude wrote the code, tests, proofs and this README.
 
 ## Before you use it
 
@@ -11,7 +11,7 @@ Downloads public Instagram Reels as MP4 files, slowly, and checks that each file
 - **Instagram's terms restrict automated downloading.** Using this may break them.
 - **You are responsible for having permission** to download a video and for what you do with it. It belongs to whoever made it.
 
-Please do not remove the limits. They are the point of the tool.
+Please leave the limits in.
 
 ## Use it
 
@@ -33,27 +33,11 @@ waiting costs nothing. The downloading itself is done by
 [yt-dlp](https://github.com/yt-dlp/yt-dlp), a separate project. This tool adds the queue, the pacing, the stop after a
 refusal and the file check.
 
-## What was checked
+## Does it work?
 
-**Proven in Lean** ([proofs/ReelsPacing.lean](proofs/ReelsPacing.lean)), for a model of the pacing and the queue:
-however runs, crashes, restarts, refusals and lost records are ordered, requests stay 60 seconds apart, the 21st comes
-at least 24 hours after the 1st, and none comes in the 24 hours after a refusal. No queued Reel is lost or repeated,
-and no link is refused more than three times (counted from the last lost record) before it is set aside.
+The tests pass against a stand-in downloader and never contact Instagram. The pacing limits are proven in Lean, for a model of the code rather than the code itself. Instagram can change at any time and break downloading.
 
-**Tested:** the real code matches that model over thousands of simulated events. Cut-off and silent files are caught,
-and damaged ones when the damage stops a frame from decoding (a flipped bit that still decodes is not noticed: the
-files carry no checksum). Existing files are never overwritten. The tests use a stand-in downloader and never contact
-Instagram.
-
-**Not proven:** the proof counts real seconds. If the computer's clock is set forwards, the tool believes that time
-has passed and a limit can be cut short; set back, it only waits longer. If the record file (`state.json`) is lost or
-damaged, the tool stays quiet for 24 hours, but the queue was in that file and goes with it: add the links again
-(Reels already saved are skipped). The model keeps the queue there, so the proof does not cover that loss. One
-"request" means one Reel, and yt-dlp makes several web requests for each. Instagram can change at any time and break
-downloading.
-
-    python3 test_reels.py            # about a minute and a half; needs ffmpeg; the Lean part is skipped without Lean 4
-    lean proofs/ReelsPacing.lean
+[CHECKS.md](CHECKS.md) has what was proven, what was tested and what was not.
 
 ## Licence
 
